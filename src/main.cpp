@@ -705,36 +705,8 @@ auto find_cdep(std::span<const collected_dep> cdeps, std::string_view name) -> c
 }
 
 [[nodiscard]]
-auto is_dependency_of(std::string_view is_this_a_dep, const collected_dep& of_this, std::span<const collected_dep> all_cdeps) -> bool {
-	auto fn = [all_cdeps, name_to_find = is_this_a_dep](std::string_view name) {
-		if (name == name_to_find) {
-			return true;
-		}
-		const auto cdep = find_cdep(all_cdeps, name);
-		assert (cdep);
-		return is_dependency_of(name_to_find, *cdep, all_cdeps);
-	};
-	return std::ranges::any_of(of_this.dependencies, fn);
-}
-
-[[nodiscard]]
-auto is_dependency_of(const collected_dep& is_this_a_dep, const collected_dep& of_this, std::span<const collected_dep> all_cdeps) -> bool {
-	return is_dependency_of(is_this_a_dep.dep.name, of_this, all_cdeps);
-}
-
-[[nodiscard]]
-auto fn_is_dependency_of(std::span<const collected_dep> all_cdeps) {
-	return [all_cdeps](const collected_dep& a, const collected_dep& b) -> bool {
-		return is_dependency_of(a, b, all_cdeps);
-	};
-}
-
-[[nodiscard]]
-auto fn_dependency_graph_sort(context* ctx, collected_deps all_cdeps) {
-	return [ctx, all_cdeps](const collected_dep& a, const collected_dep& b) -> bool {
-		const auto is_dependency_of = fn_is_dependency_of(all_cdeps);
-		if (is_dependency_of(a, b)) { return true; }
-		if (is_dependency_of(b, a)) { return false; }
+auto fn_dependency_graph_sort(context* ctx) {
+	return [ctx](const collected_dep& a, const collected_dep& b) -> bool {
 		const auto parent_a = get_parent(ctx, a.ancestry);
 		const auto parent_b = get_parent(ctx, b.ancestry);
 		if (parent_a < parent_b) { return true; }
@@ -743,6 +715,34 @@ auto fn_dependency_graph_sort(context* ctx, collected_deps all_cdeps) {
 		if (a.position_in_registry > b.position_in_registry) { return false; }
 		return a.dep.name < b.dep.name;
 	};
+}
+
+[[nodiscard]]
+auto sort_dependency_graph(context* ctx, collected_deps pending) -> collected_deps {
+	for (const auto& cdep : pending) {
+		for (const auto& dependency : cdep.dependencies) {
+			if (!find_cdep(pending, dependency)) {
+				throw std::runtime_error(std::format("Dependency '{}' required by '{}' was not collected.", dependency, cdep.dep.name));
+			}
+		}
+	}
+	std::ranges::sort(pending, fn_dependency_graph_sort(ctx));
+	auto ordered = collected_deps{ctx->mem};
+	ordered.reserve(pending.size());
+	const auto fn_is_ready = [&ordered](const collected_dep& cdep) {
+		return std::ranges::all_of(cdep.dependencies, [&ordered](std::string_view name) {
+			return find_cdep(ordered, name) != nullptr;
+		});
+	};
+	while (!pending.empty()) {
+		const auto next = std::ranges::find_if(pending, fn_is_ready);
+		if (next == pending.end()) {
+			throw std::runtime_error(std::format("Dependency cycle detected while ordering '{}'.", pending.front().dep.name));
+		}
+		ordered.push_back(std::move(*next));
+		pending.erase(next);
+	}
+	return ordered;
 }
 
 [[nodiscard]]
@@ -783,7 +783,9 @@ auto run_collector(context* ctx, const dip::state& state, const yml_registry& re
 		};
 		result.collected_deps.push_back(std::move(cdep));
 	}
-	for (auto& cdep : result.collected_deps) {
+	const auto direct_dep_count = result.collected_deps.size();
+	for (size_t i = 0; i < direct_dep_count; ++i) {
+		auto& cdep = result.collected_deps[i];
 		auto subcollect_result = subcollect(ctx, state, collector.ancestry, result.collected_deps, cdep);
 		cdep.package_names = std::move(subcollect_result.package_names);
 		cdep.dependencies  = std::move(subcollect_result.subdeps);
@@ -929,7 +931,7 @@ auto do_dip(context* ctx, const dip::args& args) -> int {
 			auto registry            = get_initial_registry(ctx, state.project_settings, args.project_dir.v, *dip_dir, args.install_self.v);
 			auto collector           = init_collector(ctx, no_ancestry, registry, state.work_requested);
 			auto collector_result    = run_collector(ctx, state, registry, collector);
-			std::ranges::sort(collector_result.collected_deps, fn_dependency_graph_sort(ctx, collector_result.collected_deps));
+			collector_result.collected_deps = sort_dependency_graph(ctx, std::move(collector_result.collected_deps));
 			if (save_registry) {
 				apply(&registry, collector_result.registry_update);
 				save_to(ctx, registry, *dip_dir / FILENAME_REGISTRY_YML);
