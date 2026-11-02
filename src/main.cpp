@@ -429,9 +429,14 @@ auto wrong_version_installed(context* ctx, const dip::dirs& dirs, const collecte
 }
 
 [[nodiscard]]
+auto get_pkg_check_cmake_options_string(context* ctx, const dip::state& state) -> std::pmr::string {
+	return get_cmake_options_string(ctx, get_cmake_options_list(ctx, os::get_platform(), state.project_settings.cmake_options, {}));
+}
+
+[[nodiscard]]
 auto to_install(context* ctx, const dip::state& state, const dip::collector_result& collector_result, const dip::installer& installer, const collected_dep& cdep, std::string_view cmake_config) -> bool {
 	if (state.work_requested.full_package_check) {
-		if (!cmake_packages_can_be_found(ctx, state.dirs, state.prog_paths, get_package_names_to_search_for(ctx, cdep.dep.name, cdep.package_names), cmake_config)) {
+		if (!cmake_packages_can_be_found(ctx, state.dirs, state.prog_paths, get_package_names_to_search_for(ctx, cdep.dep.name, cdep.package_names), cmake_config, get_pkg_check_cmake_options_string(ctx, state))) {
 			return true;
 		}
 	}
@@ -574,8 +579,9 @@ auto install(context* ctx, const dip::state& state, const dip::collected_dep& cd
 	ctx->log->dep_cfg_task(decorate(ctx, cdep), to_pmr_string(ctx, cmake_config), pmr_format(ctx, "Install"));
 	print_and_clear_log(ctx);
 	cmake_install(ctx, state.prog_paths, bld_dir_path, cmake_config);
+	const auto pkg_check_cmake_options = get_pkg_check_cmake_options_string(ctx, state);
 	for (const auto& package_name : get_package_names_to_search_for(ctx, cdep.dep.name, cdep.package_names)) {
-		if (!cmake_package_can_be_found(ctx, state.dirs, state.prog_paths, package_name, cmake_config)) {
+		if (!cmake_package_can_be_found(ctx, state.dirs, state.prog_paths, package_name, cmake_config, pkg_check_cmake_options)) {
 			throw std::runtime_error{std::format("CMake could still not find package '{}' after installing it. This is usually an indication that the dependency has a broken CMakeLists.txt.", cdep.dep.name)};
 		}
 		write_successful_install_meta_file(ctx, state.dirs, cdep, cmake_config);
