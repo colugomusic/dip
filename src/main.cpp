@@ -662,6 +662,22 @@ auto apply(yml_registry* registry, const registry_update& update) -> void {
 	for (const auto& upd : update.md5_updates)    { apply(registry, upd); }
 }
 
+[[nodiscard]]
+auto has_changes(const registry_update& update) -> bool {
+	return !update.commit_updates.empty() || !update.md5_updates.empty();
+}
+
+// Only rewrites the registry file if there is actually something to change. Rewriting
+// an unchanged registry could alter its formatting or line-endings for no reason.
+auto apply_and_save(context* ctx, yml_registry* registry, const registry_update& update, const std::filesystem::path& path) -> void {
+	if (!has_changes(update)) {
+		ctx->log->detail(pmr_format(ctx, "No registry changes to save to '{}'", path.string()));
+		return;
+	}
+	apply(registry, update);
+	save_to(ctx, *registry, path);
+}
+
 auto erase_existing_deps(collector_work_to_do* work_to_do, std::span<const collected_dep> existing_cdeps) -> void {
 	auto fn_is_existing = [&existing_cdeps](std::string_view name) {
 		auto fn_name_is = [name](const collected_dep& cdep) { return cdep.dep.name == name; };
@@ -692,8 +708,7 @@ auto subcollect(context* ctx, const dip::state& state, const ancestry& parent_an
 			.subdeps            = get_dep_names(ctx, registry),
 			.collected_deps     = std::move(collector_result.collected_deps),
 		};
-		apply(&registry, collector_result.registry_update);
-		save_to(ctx, registry, registry_override);
+		apply_and_save(ctx, &registry, collector_result.registry_update, registry_override);
 		return subcollector_result;
 	}
 	return {
@@ -939,8 +954,7 @@ auto do_dip(context* ctx, const dip::args& args) -> int {
 			auto collector_result    = run_collector(ctx, state, registry, collector);
 			collector_result.collected_deps = sort_dependency_graph(ctx, std::move(collector_result.collected_deps));
 			if (save_registry) {
-				apply(&registry, collector_result.registry_update);
-				save_to(ctx, registry, *dip_dir / FILENAME_REGISTRY_YML);
+				apply_and_save(ctx, &registry, collector_result.registry_update, *dip_dir / FILENAME_REGISTRY_YML);
 			}
 			auto installer = init_installer(ctx, state.project_settings, state.work_requested);
 			run_installer(ctx, state, collector_result, &installer);
