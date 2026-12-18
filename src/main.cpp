@@ -516,6 +516,14 @@ auto acquire_src_from_origin(context* ctx, const dip::state& state, const dip::c
 }
 
 [[nodiscard]]
+auto acquire_src_from_origin(context* ctx, const dip::state& state, const dip::collector& collector, std::string_view dep_name, std::string_view src_version, const origin_local_dir& origin) -> acquire_result {
+	if (!std::filesystem::is_directory(origin.resolved)) {
+		throw std::runtime_error{std::format("'{}' (from '{}') is not a directory.", origin.resolved.string(), origin.written)};
+	}
+	return acquire_src_from_origin(ctx, state, collector, dep_name, src_version, origin.resolved);
+}
+
+[[nodiscard]]
 auto acquire_src_from_origin(context* ctx, const dip::state& state, const dip::collector& collector, std::string_view dep_name, std::string_view src_version, const origin_git_repo& origin) -> acquire_result {
 	ctx->log->dep_task(decorate(ctx, collector.ancestry, dep_name), pmr_format(ctx, "Cloning git repo '{} # {}'", origin.url, origin.commit));
 	print_and_clear_log(ctx);
@@ -696,7 +704,7 @@ auto subcollect(context* ctx, const dip::state& state, const ancestry& parent_an
 		const auto dep_settings      = read_project_settings_yml(ctx, *dip_dir);
 		const auto registry_path     = get_dep_registry_to_use(ctx, *dip_dir, registry_override);
 		auto ancestry  = make_ancestry(ctx, parent_ancestry, cdep.dep.name);
-		auto registry  = read_registry_yml(ctx, registry_path);
+		auto registry  = read_registry_yml(ctx, registry_path, dip_dir->parent_path());
 		auto collector = init_collector(ctx, std::move(ancestry), registry, state.work_requested);
 		erase_existing_deps(&collector.work_to_do, existing_cdeps);
 		auto collector_result = run_collector(ctx, state, registry, collector);
@@ -852,7 +860,7 @@ auto get_initial_registry(context* ctx, const yml_project_settings& settings, co
 		return registry;
 	}
 	else {
-		return read_registry_yml(ctx, dip_dir / FILENAME_REGISTRY_YML);
+		return read_registry_yml(ctx, dip_dir / FILENAME_REGISTRY_YML, dip_dir.parent_path());
 	}
 }
 

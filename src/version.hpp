@@ -32,6 +32,11 @@ auto origin_to_bytes(context* ctx, const std::filesystem::path& v) -> std::pmr::
 }
 
 [[nodiscard]]
+auto origin_to_bytes(context* ctx, const origin_local_dir& v) -> std::pmr::vector<std::byte> {
+	return origin_to_bytes(ctx, v.resolved);
+}
+
+[[nodiscard]]
 auto origin_to_bytes(context* ctx, const origin_git_repo& v) -> std::pmr::vector<std::byte> {
 	auto bytes = std::pmr::vector<std::byte>{ctx->mem};
 	const auto url_bytes    = to_bytes(ctx, v.url);

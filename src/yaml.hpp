@@ -125,14 +125,32 @@ auto find_origin_url(context* ctx, const node_t& mapping) -> std::optional<dip::
 }
 
 [[nodiscard]]
-auto find_origin(context* ctx, const node_t& mapping) -> dip::origin {
+// A relative path is relative to base_dir: the directory which contains the registry's .dip directory.
+auto find_origin_local_dir(context* ctx, const node_t& mapping, const std::filesystem::path& base_dir) -> std::optional<dip::origin_local_dir> {
+	if (mapping.contains(KEY_PATH)) {
+		auto written = to_pmr_string(ctx, mapping, KEY_PATH);
+		auto path    = std::filesystem::path{std::string_view{written}};
+		if (path.is_relative()) {
+			path = base_dir / path;
+		}
+		return origin_local_dir{
+			.written  = std::move(written),
+			.resolved = path.lexically_normal(),
+		};
+	}
+	return std::nullopt;
+}
+
+[[nodiscard]]
+auto find_origin(context* ctx, const node_t& mapping, const std::filesystem::path& base_dir) -> dip::origin {
+	if (const auto local_dir          = find_origin_local_dir(ctx, mapping, base_dir))   { return *local_dir; }
 	if (const auto url                = find_origin_url(ctx, mapping))                { return *url; }
 	if (const auto git_tracked_branch = find_origin_git_tracked_branch(ctx, mapping)) { return *git_tracked_branch; }
 	if (const auto git_repo           = find_origin_git_repo(ctx, mapping))           { return *git_repo; }
 	if (mapping.contains(KEY_GIT)) {
 		throw std::runtime_error{std::format("The '{}' key must be accompanied by either a '{}' or '{}' key.", KEY_GIT, KEY_COMMIT, KEY_TRACK)};
 	}
-	throw std::runtime_error{std::format("Each item in the registry must contain either a '{}' or '{}' key.", KEY_URL, KEY_GIT)};
+	throw std::runtime_error{std::format("Each item in the registry must contain a '{}', '{}' or '{}' key.", KEY_URL, KEY_GIT, KEY_PATH)};
 }
 
 [[nodiscard]]
@@ -238,12 +256,12 @@ auto read_project_settings_yml(context* ctx, const std::filesystem::path& dip_di
 }
 
 [[nodiscard]]
-auto read_dep_yml(context* ctx, const node_t& mapping) -> dip::dep {
+auto read_dep_yml(context* ctx, const node_t& mapping, const std::filesystem::path& base_dir) -> dip::dep {
 	if (!mapping.is_mapping())       { throw std::runtime_error{std::format("Each item in the registry must be a mapping, but found '{}'.", fkyaml::to_string(mapping.get_type()))}; }
 	if (!mapping.contains(KEY_NAME)) { throw std::runtime_error{std::format("Each item in the registry must contain a '{}' key.", KEY_NAME)}; }
 	auto name = to_pmr_string(ctx, mapping, KEY_NAME);
 	try {
-		auto origin        = find_origin(ctx, mapping);
+		auto origin        = find_origin(ctx, mapping, base_dir);
 		auto package_names = get_package_names(ctx, mapping);
 		return dip::dep {
 			.name          = std::move(name),
@@ -257,24 +275,25 @@ auto read_dep_yml(context* ctx, const node_t& mapping) -> dip::dep {
 }
 
 [[nodiscard]]
-auto read_deps_yml(context* ctx, const node_t& list) -> std::pmr::vector<dip::dep> {
+auto read_deps_yml(context* ctx, const node_t& list, const std::filesystem::path& base_dir) -> std::pmr::vector<dip::dep> {
 	auto deps = std::pmr::vector<dip::dep>{ctx->mem};
 	if (list.is_sequence()) {
 		for (const auto& node : list) {
-			deps.push_back(read_dep_yml(ctx, node));
+			deps.push_back(read_dep_yml(ctx, node, base_dir));
 		}
 	}
 	return deps;
 };
 
 [[nodiscard]]
-auto read_registry_yml(context* ctx, const std::filesystem::path& path) -> yml_registry {
+// base_dir is what relative 'path' keys are relative to: the directory which contains the project's .dip directory.
+auto read_registry_yml(context* ctx, const std::filesystem::path& path, const std::filesystem::path& base_dir) -> yml_registry {
 	if (std::filesystem::exists(path)) {
 		ctx->log->detail(pmr_format(ctx, "Reading registry from '{}'", path.string()));
 		if (const auto text = read_file_text(ctx, path)) {
 			const auto node = node_t::deserialize(*text);
 			return yml_registry{
-				.deps = read_deps_yml(ctx, node)
+				.deps = read_deps_yml(ctx, node, base_dir)
 			};
 		}
 		ctx->log->info(pmr_format(ctx, "Failed to read registry from '{}'", path.string()));
@@ -306,6 +325,10 @@ auto read_meta_yml(context* ctx, const std::filesystem::path& path) -> yml_meta 
 
 auto map_origin_into(node_t::mapping_type* mapping, const std::filesystem::path& origin) -> void {
 	(*mapping)[KEY_PATH] = origin.string();
+}
+
+auto map_origin_into(node_t::mapping_type* mapping, const origin_local_dir& origin) -> void {
+	(*mapping)[KEY_PATH] = std::string{origin.written};
 }
 
 auto map_origin_into(node_t::mapping_type* mapping, const origin_git_repo& origin) -> void {
